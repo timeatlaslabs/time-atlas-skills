@@ -33,8 +33,21 @@ Time Atlas.
 
 ### OpenClaw
 
-Copy `skills/time-atlas` to `~/.openclaw/skills/` (or to your workspace's
-`skills/`), add the server and sign in:
+In the Time Atlas app, open Chat › Make Pat an Agent for a code, and run
+this where OpenClaw runs:
+
+```
+git clone https://github.com/timeatlaslabs/time-atlas-skills.git
+python3 time-atlas-skills/setup.py CODE
+```
+
+This installs the skill, adds the Time Atlas MCP server, and installs the
+Time Atlas channel, which lets your agent answer your Time Atlas chat. No
+signing in with a browser is needed.
+
+To add only the skill and the MCP server, signing in with a browser
+instead, copy `skills/time-atlas` to `~/.openclaw/skills/` (or to your
+workspace's `skills/`), add the server and sign in:
 
 ```
 openclaw mcp set time-atlas '{"url":"https://ai.timeatlas.app/mcp","transport":"streamable-http","auth":"oauth"}'
