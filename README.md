@@ -34,23 +34,10 @@ Time Atlas.
 ### OpenClaw
 
 Copy `skills/time-atlas` to `~/.openclaw/skills/` (or to your workspace's
-`skills/`), add the server to `openclaw.json` and sign in:
-
-```json5
-{
-  mcp: {
-    servers: {
-      "time-atlas": {
-        url: "https://ai.timeatlas.app/mcp",
-        transport: "streamable-http",
-        auth: "oauth",
-      },
-    },
-  },
-}
-```
+`skills/`), add the server and sign in:
 
 ```
+openclaw mcp set time-atlas '{"url":"https://ai.timeatlas.app/mcp","transport":"streamable-http","auth":"oauth"}'
 openclaw mcp login time-atlas
 ```
 
