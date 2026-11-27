@@ -38,12 +38,15 @@ this where OpenClaw runs:
 
 ```
 git clone https://github.com/timeatlaslabs/time-atlas-skills.git
-python3 time-atlas-skills/setup.py CODE
+python3 time-atlas-skills/setup.py CODE --install
 ```
 
 This installs the skill, adds the Time Atlas MCP server, and installs the
 Time Atlas channel, which lets your agent answer your Time Atlas chat. No
-signing in with a browser is needed.
+signing in with a browser is needed. Without `--install`, the skill is not
+copied, for an OpenClaw that has it already. The Time Atlas chat is made an owner
+of your OpenClaw (`commands.ownerAllowFrom`), so that the agent can set up
+automations and the like when you ask it there.
 
 To add only the skill and the MCP server, signing in with a browser
 instead, copy `skills/time-atlas` to `~/.openclaw/skills/` (or to your

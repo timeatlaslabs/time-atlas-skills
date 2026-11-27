@@ -9,6 +9,10 @@ where OpenClaw runs:
 
 The code is traded with Time Atlas for a token for the MCP server and one
 for the channel, so there is no signing in with a browser.
+
+If OpenClaw runs in a boat.dev sandbox, name it with --sandbox. Time Atlas
+then resumes the sandbox for messages, and every two hours for a while,
+and it stops when it has been idle for five minutes.
 """
 
 import argparse
@@ -26,6 +30,9 @@ SERVER_NAME = "time-atlas"
 SKILL_NAME = "time-atlas"
 PLUGIN_PACKAGE = "npm:@timeatlas/openclaw-timeatlas"
 CHANNEL = "channels.timeatlas"
+OWNERS = "commands.ownerAllowFrom"
+# Who the channel says every message is from: the user who set it up.
+CHANNEL_OWNER = "timeatlas:timeatlas-user"
 
 
 def fail(message):
@@ -33,11 +40,15 @@ def fail(message):
     sys.exit(1)
 
 
-def fetch_setup(server, code):
-    """Trades the code for the tokens. A code works once."""
+def fetch_setup(server, code, sandbox):
+    """Trades the code for the tokens. A code works for 15 minutes, and
+    trading it again revokes the tokens it was traded for before."""
+    body = {"code": code}
+    if sandbox:
+        body["sandbox"] = sandbox
     request = urllib.request.Request(
         f"{server}/agent/setup",
-        data=json.dumps({"code": code}).encode(),
+        data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
@@ -64,6 +75,56 @@ def openclaw(*args, check=True):
     return result.returncode == 0
 
 
+def remove_gateway_lock():
+    """Removes the lock files a gateway leaves when it does not stop
+    cleanly, such as in a sandbox forked or stopped while it ran: OpenClaw
+    says how, as the "command" of recover-lock."""
+    result = subprocess.run(
+        ["openclaw", "gateway", "recover-lock", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        fail(f"openclaw gateway recover-lock failed: {result.stderr.strip()}")
+    try:
+        command = json.loads(result.stdout).get("command")
+    except (ValueError, AttributeError):
+        fail("could not read what openclaw gateway recover-lock said")
+    if not command:
+        print("  No lock files.")
+        return
+    print(f"  {command if isinstance(command, str) else ' '.join(command)}")
+    if subprocess.run(command, shell=isinstance(command, str)).returncode != 0:
+        fail("could not remove the gateway lock files")
+
+
+def add_channel_owner():
+    """Makes the Time Atlas user an owner, so that the agent does for them
+    what it does for its owner only, such as automations. The owners there
+    are kept."""
+    result = subprocess.run(
+        ["openclaw", "config", "get", OWNERS, "--json"],
+        capture_output=True,
+        text=True,
+    )
+    owners = []
+    # Fails for a list never set.
+    if result.returncode == 0:
+        try:
+            owners = json.loads(result.stdout)
+        except ValueError:
+            fail(f"could not read {OWNERS}")
+        if not isinstance(owners, list):
+            fail(f"{OWNERS} is not a list")
+    if CHANNEL_OWNER in owners:
+        print("  Already an owner.")
+        return
+    openclaw(
+        "config", "set", OWNERS, json.dumps(owners + [CHANNEL_OWNER]),
+        "--strict-json",
+    )
+
+
 def install_skill():
     source = Path(__file__).resolve().parent / "skills" / SKILL_NAME
     if not source.is_dir():
@@ -87,12 +148,23 @@ def main():
         "code", help="the code from Make Pat an Agent in the Time Atlas app"
     )
     parser.add_argument(
+        "--sandbox",
+        metavar="NAME",
+        help="the boat.dev sandbox OpenClaw runs in, for Time Atlas to "
+        "resume it for messages and stop it when idle",
+    )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="also copy the Time Atlas skill to OpenClaw's skills",
+    )
+    parser.add_argument(
         "--server", default=DEFAULT_SERVER, help=argparse.SUPPRESS
     )
     parser.add_argument(
-        "--no-restart",
+        "--no-start",
         action="store_true",
-        help="do not restart the OpenClaw gateway",
+        help="do not start the OpenClaw gateway after setting up",
     )
     args = parser.parse_args()
 
@@ -102,10 +174,17 @@ def main():
     code = "".join(args.code.split()).replace("-", "").upper()
 
     print("Trading the code with Time Atlas...")
-    setup = fetch_setup(server, code)
+    setup = fetch_setup(server, code, args.sandbox)
 
-    print("Installing the Time Atlas skill...")
-    install_skill()
+    # Plugins cannot be installed while it runs. Not running is fine.
+    print("Stopping the OpenClaw gateway...")
+    openclaw("gateway", "stop", check=False)
+    print("Removing the OpenClaw gateway lock files...")
+    remove_gateway_lock()
+
+    if args.install:
+        print("Installing the Time Atlas skill...")
+        install_skill()
 
     print("Adding the Time Atlas MCP server...")
     openclaw(
@@ -131,12 +210,15 @@ def main():
             "config", "set", f"{CHANNEL}.proxyUrl", setup["channel"]["proxyUrl"]
         )
 
-    if args.no_restart:
-        print("Done. Restart the OpenClaw gateway to start the channel.")
+    print("Making the Time Atlas chat an owner...")
+    add_channel_owner()
+
+    if args.no_start:
+        print("Done. Start the OpenClaw gateway to start the channel.")
         return
-    print("Restarting the OpenClaw gateway...")
-    if not openclaw("gateway", "restart", check=False):
-        print("Could not restart it: start the gateway to start the channel.")
+    print("Starting the OpenClaw gateway...")
+    if not openclaw("gateway", "start", check=False):
+        print("Could not start it: start the gateway to start the channel.")
         return
     print("Done. The Time Atlas app shows when your agent has connected.")
 
