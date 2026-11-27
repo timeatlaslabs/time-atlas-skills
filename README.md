@@ -17,6 +17,8 @@ app.
 skills/time-atlas/        The skill: SKILL.md and a reference of the tools
 .mcp.json                 The MCP server, https://ai.timeatlas.app/mcp
 .claude-plugin/           Claude Code plugin and marketplace manifests
+setup.py                  Sets up OpenClaw with Time Atlas
+resume.py                 Restarts OpenClaw when its boat.dev sandbox resumes
 ```
 
 ## Install
