@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -33,6 +34,11 @@ CHANNEL = "channels.timeatlas"
 OWNERS = "commands.ownerAllowFrom"
 # Who the channel says every message is from: the user who set it up.
 CHANNEL_OWNER = "timeatlas:timeatlas-user"
+# What openclaw says when its state is not free to change yet: the gateway
+# has not let go of it, or maintenance holds it. Tried again for this long.
+STATE_BUSY = ("Cannot admit", "offline maintenance", "ownership")
+STATE_WAIT = 300
+STATE_RETRY = 5
 
 
 def fail(message):
@@ -66,10 +72,21 @@ def fetch_setup(server, code, sandbox):
 
 
 def openclaw(*args, check=True):
-    """Runs an openclaw command. Its arguments may hold tokens, so they
-    are not printed."""
+    """Runs an openclaw command, again while its state is busy. Its
+    arguments may hold tokens, so they are not printed."""
     print(f"  openclaw {args[0]} {args[1]} ...")
-    result = subprocess.run(["openclaw", *args])
+    deadline = time.monotonic() + STATE_WAIT
+    while True:
+        result = subprocess.run(
+            ["openclaw", *args], capture_output=True, text=True
+        )
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        busy = any(text in result.stderr + result.stdout for text in STATE_BUSY)
+        if result.returncode == 0 or not busy or time.monotonic() > deadline:
+            break
+        print(f"  OpenClaw is busy, trying again in {STATE_RETRY} s...")
+        time.sleep(STATE_RETRY)
     if check and result.returncode != 0:
         fail(f"openclaw {args[0]} {args[1]} failed")
     return result.returncode == 0
@@ -176,9 +193,11 @@ def main():
     print("Trading the code with Time Atlas...")
     setup = fetch_setup(server, code, args.sandbox)
 
-    # Plugins cannot be installed while it runs. Not running is fine.
+    # Plugins cannot be installed while it runs. Not running is fine. It
+    # asks first unless forced, as setup.py is not run in a terminal by Time
+    # Atlas.
     print("Stopping the OpenClaw gateway...")
-    openclaw("gateway", "stop", check=False)
+    openclaw("gateway", "stop", "--force", check=False)
     print("Removing the OpenClaw gateway lock files...")
     remove_gateway_lock()
 
