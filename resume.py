@@ -37,12 +37,15 @@ def kill_gateway():
     resume: stopping it lets it finish, which takes half a minute. The stop
     is asked first, for systemd not to start it again when killed, and then
     waited for. Failing that, it is stopped by openclaw."""
-    if (
-        systemctl("stop", "--no-block", GATEWAY_UNIT)
-        and systemctl("kill", "--signal=SIGKILL", GATEWAY_UNIT)
-        and systemctl("stop", GATEWAY_UNIT)
-    ):
-        return
+    if systemctl("stop", "--no-block", GATEWAY_UNIT):
+        # Its main process only: systemd cannot signal all of them in a
+        # sandbox. The stop ends the others, if it has not already. Not
+        # killed, the stop is just slower.
+        systemctl(
+            "kill", "--kill-whom=main", "--signal=SIGKILL", GATEWAY_UNIT
+        )
+        if systemctl("stop", GATEWAY_UNIT):
+            return
     openclaw("gateway", "stop", "--force", check=False)
 
 
