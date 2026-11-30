@@ -19,6 +19,7 @@ skills/time-atlas/        The skill: SKILL.md and a reference of the tools
 .claude-plugin/           Claude Code plugin and marketplace manifests
 setup.py                  Sets up OpenClaw with Time Atlas
 resume.py                 Restarts OpenClaw when its boat.dev sandbox resumes
+setup_zeroclaw.py         Sets up ZeroClaw with Time Atlas
 ```
 
 ## Install
@@ -58,6 +59,21 @@ workspace's `skills/`), add the server and sign in:
 openclaw mcp set time-atlas '{"url":"https://ai.timeatlas.app/mcp","transport":"streamable-http","auth":"oauth"}'
 openclaw mcp login time-atlas
 ```
+
+### ZeroClaw
+
+ZeroClaw built from [timeatlaslabs/zeroclaw](https://github.com/timeatlaslabs/zeroclaw)
+has the Time Atlas channel. Get a code in the Time Atlas app (Connect AI
+Assistant › OpenClaw), and run this where ZeroClaw runs:
+
+```
+git clone https://github.com/timeatlaslabs/time-atlas-skills.git
+python3 time-atlas-skills/setup_zeroclaw.py CODE
+```
+
+This adds the Time Atlas MCP server and the Time Atlas channel, gives both
+to your agent (name it with `--agent` if you have several), and restarts the
+ZeroClaw service. No signing in with a browser is needed.
 
 ### Claude (claude.ai, Desktop, mobile)
 
