@@ -63,10 +63,10 @@ def socket_answers():
     return True
 
 
-def start_daemon(zeroclaw):
+def start_daemon(zeroclaw, reason="resume"):
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     with open(LOG_FILE, "ab") as log:
-        log.write(f"\n--- resume {time.strftime('%Y-%m-%dT%H:%M:%S%z')} ---\n".encode())
+        log.write(f"\n--- {reason} {time.strftime('%Y-%m-%dT%H:%M:%S%z')} ---\n".encode())
         log.flush()
         process = subprocess.Popen(
             [zeroclaw, "daemon"],
@@ -79,14 +79,9 @@ def start_daemon(zeroclaw):
     return process
 
 
-def main():
-    zeroclaw = find_zeroclaw()
-    running = daemon_pids()
-    if running:
-        print(f"The ZeroClaw daemon is already running (pid {running[0]}).")
-        return
-    print("Starting the ZeroClaw daemon...")
-    process = start_daemon(zeroclaw)
+def run_daemon(zeroclaw, reason="resume"):
+    """Starts the daemon detached and waits until it answers."""
+    process = start_daemon(zeroclaw, reason)
     # Up once it answers on its control socket; gone if it exits first.
     deadline = time.monotonic() + STARTUP_TIMEOUT
     while time.monotonic() < deadline:
@@ -101,6 +96,16 @@ def main():
         f"see {LOG_FILE}",
         file=sys.stderr,
     )
+
+
+def main():
+    zeroclaw = find_zeroclaw()
+    running = daemon_pids()
+    if running:
+        print(f"The ZeroClaw daemon is already running (pid {running[0]}).")
+        return
+    print("Starting the ZeroClaw daemon...")
+    run_daemon(zeroclaw)
 
 
 if __name__ == "__main__":
