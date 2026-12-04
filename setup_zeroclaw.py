@@ -17,10 +17,13 @@ from other builds.
 
 import argparse
 import json
+import os
 import shutil
+import signal
 import subprocess
-import sys
+import time
 
+from resume_zeroclaw import LOG_FILE, daemon_pids, find_zeroclaw, run_daemon
 from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 
 # Bundle aliases are lowercase letters, digits and underscores.
@@ -76,6 +79,31 @@ def agent_list(agent, field):
 
 def with_item(items, item):
     return items if item in items else items + [item]
+
+
+def stop_daemons(timeout=10):
+    """Stops daemons that run outside the service, which still hold the
+    old config."""
+    for pid in daemon_pids():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + timeout
+    while daemon_pids():
+        if time.monotonic() > deadline:
+            fail("the running ZeroClaw daemon did not stop: stop it and run resume_zeroclaw.py")
+        time.sleep(0.5)
+
+
+def start_detached():
+    """Starts the daemon detached, as resume_zeroclaw.py does, when the
+    service cannot be restarted, such as where none is installed."""
+    if daemon_pids():
+        print("Stopping the running ZeroClaw daemon...")
+        stop_daemons()
+    print(f"Starting the ZeroClaw daemon, logging to {LOG_FILE}...")
+    run_daemon(find_zeroclaw(), "setup")
 
 
 def main():
@@ -157,9 +185,13 @@ def main():
         print("Done. Restart the ZeroClaw daemon to start the channel.")
         return
     print("Restarting the ZeroClaw service...")
-    result = subprocess.run(["zeroclaw", "service", "restart"])
+    result = subprocess.run(
+        ["zeroclaw", "service", "restart"], capture_output=True, text=True
+    )
     if result.returncode != 0:
-        print("Could not restart it: restart the ZeroClaw daemon to start the channel.")
+        print(f"Could not restart it: {result.stderr.strip() or 'no service'}")
+        start_detached()
+        print("The Time Atlas app shows when your agent has connected.")
         return
     print("Done. The Time Atlas app shows when your agent has connected.")
 
