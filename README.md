@@ -20,6 +20,8 @@ skills/time-atlas/        The skill: SKILL.md and a reference of the tools
 setup.py                  Sets up OpenClaw with Time Atlas
 resume.py                 Restarts OpenClaw when its boat.dev sandbox resumes
 setup_zeroclaw.py         Sets up ZeroClaw with Time Atlas
+resume_zeroclaw.py        Starts ZeroClaw when its boat.dev sandbox resumes
+stop_zeroclaw.py          Stops ZeroClaw cleanly before its sandbox stops
 ```
 
 ## Install
