@@ -36,12 +36,12 @@ from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 BUNDLE_NAME = "time_atlas"
 CHANNEL = "timeatlas"
 CHANNEL_ALIAS = "default"
-# The AI provider: OpenAI's chat completions, through Time Atlas.
+# The AI provider: OpenAI's Responses API, through Time Atlas.
 PROVIDER_TYPE = "openai"
 PROVIDER_ALIAS = "time_atlas"
 DEFAULT_MODEL = "gpt-6.2-sol"
-# How long a model call may take: the provider does not stream, and a model
-# that reasons can take minutes. As long as Time Atlas waits for OpenAI.
+# How long a model call may take: a model that reasons can take minutes
+# before it says anything. As long as Time Atlas waits for OpenAI.
 PROVIDER_TIMEOUT_SECS = 600
 
 
@@ -202,12 +202,12 @@ def main():
             "path": f"{provider_path}/timeout_secs",
             "value": PROVIDER_TIMEOUT_SECS,
         },
-        # Time Atlas serves chat completions, not OpenAI's Responses API,
-        # which new OpenAI providers use otherwise.
+        # OpenAI's Responses API, which streams tool calls. Set, for a
+        # provider set up before on chat completions.
         {
             "op": "add",
             "path": f"{provider_path}/wire_api",
-            "value": "chat_completions",
+            "value": "responses",
         },
         {
             "op": "add",
