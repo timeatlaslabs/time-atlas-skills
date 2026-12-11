@@ -73,9 +73,12 @@ git clone https://github.com/timeatlaslabs/time-atlas-skills.git
 python3 time-atlas-skills/setup_zeroclaw.py CODE
 ```
 
-This adds the Time Atlas MCP server and the Time Atlas channel, gives both
-to your agent (name it with `--agent` if you have several), and restarts the
-ZeroClaw service. No signing in with a browser is needed.
+This adds the Time Atlas MCP server, the Time Atlas channel and the Time
+Atlas AI provider, gives them to your agent (name it with `--agent` if you
+have several), and restarts the ZeroClaw service. No signing in with a
+browser is needed. The AI provider is OpenAI through Time Atlas, so your
+agent needs no OpenAI key; choose the model with `--model` (default
+`gpt-6.2-sol`). It replaces the model provider the agent had.
 
 ### Claude (claude.ai, Desktop, mobile)
 

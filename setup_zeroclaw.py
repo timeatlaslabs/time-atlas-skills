@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Sets up ZeroClaw with Time Atlas: the Time Atlas MCP server and the Time
-Atlas channel, which makes the agent answer the Time Atlas chat.
+"""Sets up ZeroClaw with Time Atlas: the Time Atlas MCP server, the Time
+Atlas channel, which makes the agent answer the Time Atlas chat, and the
+Time Atlas AI provider, OpenAI through Time Atlas, which the agent thinks
+with.
 
 Get a code from the Time Atlas app (Connect AI Assistant › OpenClaw), and
 run this where ZeroClaw runs:
@@ -9,7 +11,11 @@ run this where ZeroClaw runs:
 
 The code is traded with Time Atlas for a token for the MCP server and one
 for the channel, so there is no signing in with a browser. Both are granted
-to the agent: the only one there is, or the one named with --agent.
+to the agent: the only one there is, or the one named with --agent. The
+channel's token is also the AI provider's key: Time Atlas passes the
+agent's model calls on to OpenAI, so the agent needs no key of its own.
+Disconnecting the agent in the app revokes the token, and with it the
+agent's model as well as its channel.
 
 The channel is built into ZeroClaw from timeatlaslabs/zeroclaw, and missing
 from other builds.
@@ -30,6 +36,13 @@ from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 BUNDLE_NAME = "time_atlas"
 CHANNEL = "timeatlas"
 CHANNEL_ALIAS = "default"
+# The AI provider: OpenAI's chat completions, through Time Atlas.
+PROVIDER_TYPE = "openai"
+PROVIDER_ALIAS = "time_atlas"
+DEFAULT_MODEL = "gpt-6.2-sol"
+# How long a model call may take: the provider does not stream, and a model
+# that reasons can take minutes. As long as Time Atlas waits for OpenAI.
+PROVIDER_TIMEOUT_SECS = 600
 
 
 def zeroclaw(*args, stdin=None):
@@ -117,6 +130,11 @@ def main():
         "--agent", help="the agent to give Time Atlas to, if there are several"
     )
     parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"the OpenAI model the agent thinks with (default {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
         "--server", default=DEFAULT_SERVER, help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -139,6 +157,9 @@ def main():
     channel_ref = f"{CHANNEL}.{CHANNEL_ALIAS}"
     channel_path = f"/channels/{CHANNEL}/{CHANNEL_ALIAS}"
     server_path = f"/mcp/servers/{SERVER_NAME}"
+    provider_path = f"/providers/models/{PROVIDER_TYPE}/{PROVIDER_ALIAS}"
+    # Where the channel reaches Time Atlas, as Time Atlas says.
+    proxy_url = (setup["channel"].get("proxyUrl") or server).rstrip("/")
     patch = [
         {"op": "add", "path": f"{server_path}/transport", "value": "http"},
         {"op": "add", "path": f"{server_path}/url", "value": setup["mcp"]["url"]},
@@ -168,17 +189,45 @@ def main():
             "path": f"/agents/{agent}/channels",
             "value": with_item(agent_list(agent, "channels"), channel_ref),
         },
+        # OpenAI-compatible, at Time Atlas, with the channel's token.
+        {"op": "add", "path": f"{provider_path}/uri", "value": f"{proxy_url}/v1"},
+        {
+            "op": "add",
+            "path": f"{provider_path}/api_key",
+            "value": setup["channel"]["token"],
+        },
+        {"op": "add", "path": f"{provider_path}/model", "value": args.model},
+        {
+            "op": "add",
+            "path": f"{provider_path}/timeout_secs",
+            "value": PROVIDER_TIMEOUT_SECS,
+        },
+        # Time Atlas serves chat completions, not OpenAI's Responses API,
+        # which new OpenAI providers use otherwise.
+        {
+            "op": "add",
+            "path": f"{provider_path}/wire_api",
+            "value": "chat_completions",
+        },
+        {
+            "op": "add",
+            "path": f"/agents/{agent}/model_provider",
+            "value": f"{PROVIDER_TYPE}.{PROVIDER_ALIAS}",
+        },
     ]
     if server != DEFAULT_SERVER:
         patch.append(
             {
                 "op": "add",
                 "path": f"{channel_path}/proxy_url",
-                "value": setup["channel"]["proxyUrl"],
+                "value": proxy_url,
             }
         )
 
-    print(f"Adding the Time Atlas MCP server and channel to the agent {agent}...")
+    print(
+        f"Adding the Time Atlas MCP server, channel and AI provider "
+        f"({args.model}) to the agent {agent}..."
+    )
     zeroclaw("config", "patch", "-", stdin=json.dumps(patch))
 
     if args.no_restart:
