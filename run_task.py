@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Runs a task the user has commissioned, such as an analysis of their Time
+Atlas data, with Codex as the agent, unattended:
+
+    python3 run_task.py --task task.md --out ~/task-runs/first --code CODE
+
+The code, from Make Pat an Agent in the Time Atlas app, is traded with Time
+Atlas for a token for the MCP server, which the agent reads the user's data
+with, and one for the AI provider, OpenAI through Time Atlas. This
+disconnects the agent the user has, if any, and a sandbox launched for it is
+deleted. With
+--credentials, the tokens are kept in that file, for later runs to need no
+code: only for development, as the commands the agent runs can read files.
+
+The output directory gets the agent's files in work/, a trace of what it did
+in events.jsonl, and how it went in result.json. The trace has the user's
+data in it.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
+
+MODEL = "gpt-6.2-sol"
+PROVIDER = "timeatlas"
+INSTRUCTIONS = Path(__file__).resolve().parent / "tasks" / "instructions.md"
+DEFAULT_TIMEOUT = 15 * 60
+# How long Codex may take to stop when interrupted.
+STOP_TIMEOUT = 10
+# As long as Time Atlas waits for the app to answer a call, and then some.
+TOOL_TIMEOUT = 330
+MCP_TOKEN_ENV = "TIME_ATLAS_MCP_TOKEN"
+LLM_TOKEN_ENV = "TIME_ATLAS_LLM_TOKEN"
+# Tools that only read. Left out is ask_about_user, which can store what it
+# is told in Pat's memory, and the user's home and current location, which few
+# tasks need.
+TOOLS = [
+    "answer_media_question",
+    "get_bars",
+    "get_calendar_events",
+    "get_hotels",
+    "get_places_by_category",
+    "get_restaurants",
+    "get_trips",
+    "get_user_timezone",
+    "personal-weather",
+    "search_question",
+    "structured_data_question",
+    "timeline_question",
+]
+STATUSES = ["succeeded", "partial", "failed"]
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": STATUSES},
+        "reason": {"type": "string"},
+    },
+    "required": ["status", "reason"],
+    "additionalProperties": False,
+}
+
+
+def get_credentials(server, code, path):
+    """The tokens and where they are for: traded for the code, or kept in
+    the file from before."""
+    if code:
+        code = "".join(code.split()).replace("-", "").upper()
+        credentials = fetch_setup(server, code, None)
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.unlink(missing_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as file:
+                json.dump(credentials, file)
+        return credentials
+    if not path or not path.exists():
+        fail("give a code with --code, or --credentials kept from before")
+    return json.loads(path.read_text())
+
+
+def codex_command(credentials, work, schema, reply):
+    config = {
+        "approval_policy": "never",
+        "model_reasoning_effort": "medium",
+        # Codex searches the web at the provider's /v1/alpha/search, which
+        # Time Atlas does not have.
+        "web_search": "disabled",
+        "sandbox_workspace_write.network_access": False,
+        # The commands the agent runs get no tokens.
+        "shell_environment_policy.inherit": "core",
+        "model_provider": PROVIDER,
+        f"model_providers.{PROVIDER}.name": "Time Atlas",
+        f"model_providers.{PROVIDER}.base_url": (
+            credentials["channel"]["proxyUrl"].rstrip("/") + "/v1"
+        ),
+        f"model_providers.{PROVIDER}.env_key": LLM_TOKEN_ENV,
+        f"model_providers.{PROVIDER}.wire_api": "responses",
+        f"mcp_servers.{SERVER_NAME}.url": credentials["mcp"]["url"],
+        f"mcp_servers.{SERVER_NAME}.bearer_token_env_var": MCP_TOKEN_ENV,
+        f"mcp_servers.{SERVER_NAME}.required": True,
+        f"mcp_servers.{SERVER_NAME}.tool_timeout_sec": TOOL_TIMEOUT,
+        f"mcp_servers.{SERVER_NAME}.enabled_tools": TOOLS,
+    }
+    command = [
+        "codex", "exec", "--json", "--ephemeral", "--strict-config",
+        "--skip-git-repo-check", "--no-subagents", "--model", MODEL,
+        "--sandbox", "workspace-write", "--cd", str(work),
+        "--output-schema", str(schema), "--output-last-message", str(reply),
+    ]
+    for key, value in config.items():
+        # These JSON values are TOML as well.
+        command += ["--config", f"{key}={json.dumps(value)}"]
+    return command + ["-"]
+
+
+def stop_codex(process):
+    """Interrupts Codex, for it to stop the commands it runs, which are in
+    sessions of their own, and kills it if it does not end."""
+    process.send_signal(signal.SIGINT)
+    try:
+        process.wait(STOP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def run_codex(credentials, prompt, out, work, timeout):
+    """Runs the agent. Gives its reply, or raises RuntimeError with why
+    there is none."""
+    # A home of its own, for no sign-in, settings, skills or shell profile of
+    # the machine's user to be used.
+    with tempfile.TemporaryDirectory(prefix="run-task-") as home:
+        schema = Path(home) / "reply-schema.json"
+        schema.write_text(json.dumps(REPLY_SCHEMA))
+        reply = Path(home) / "reply.json"
+        env = {
+            **os.environ,
+            "HOME": home,
+            "CODEX_HOME": home,
+            MCP_TOKEN_ENV: credentials["mcp"]["token"],
+            LLM_TOKEN_ENV: credentials["channel"]["token"],
+        }
+        with (
+            open(out / "events.jsonl", "w") as events,
+            open(out / "codex.log", "w") as log,
+        ):
+            process = subprocess.Popen(
+                codex_command(credentials, work, schema, reply),
+                stdin=subprocess.PIPE,
+                stdout=events,
+                stderr=log,
+                env=env,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                process.communicate(prompt, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                stop_codex(process)
+                raise RuntimeError(f"not done in {timeout} s") from None
+            except BaseException:
+                # Interrupted: Codex would go on without this script.
+                stop_codex(process)
+                raise
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"codex exited with {process.returncode}, see codex.log"
+            )
+        try:
+            return json.loads(reply.read_text())
+        except (OSError, ValueError) as err:
+            raise RuntimeError(f"no valid reply from the agent: {err}") from err
+
+
+def check_output(work):
+    """Gives the files to send to the user. Raises RuntimeError for ones
+    that cannot be sent."""
+    summary = work / "summary.md"
+    report = work / "report.pdf"
+    for file in (summary, report):
+        # It could lead to any file of the machine.
+        if file.is_symlink():
+            raise RuntimeError(f"{file.name} is a link")
+    try:
+        if not summary.read_text(encoding="utf-8").strip():
+            raise RuntimeError("summary.md is empty")
+        files = [summary.name]
+        if report.exists():
+            data = report.read_bytes()
+            if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
+                raise RuntimeError("report.pdf is not a whole PDF")
+            files.append(report.name)
+    except (OSError, UnicodeDecodeError) as err:
+        raise RuntimeError(f"cannot read the output: {err}") from err
+    return files
+
+
+def token_usage(events):
+    """The tokens used by a run that got to its end."""
+    for line in reversed(events.read_text().splitlines()):
+        event = json.loads(line)
+        if event["type"] == "turn.completed":
+            return event["usage"]
+    raise RuntimeError("codex did not say what it used")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run a task on the user's Time Atlas data."
+    )
+    parser.add_argument(
+        "--task", type=Path, required=True, help="file with the task's prompt"
+    )
+    parser.add_argument(
+        "--out", type=Path, required=True, help="new directory for the output"
+    )
+    parser.add_argument(
+        "--code", help="the code from Make Pat an Agent in the Time Atlas app; "
+        "disconnects the agent there is",
+    )
+    parser.add_argument(
+        "--credentials",
+        type=Path,
+        help="file to keep the tokens in, for development",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_TIMEOUT,
+        help=f"seconds the agent may take (default {DEFAULT_TIMEOUT})",
+    )
+    parser.add_argument(
+        "--server", default=DEFAULT_SERVER, help=argparse.SUPPRESS
+    )
+    args = parser.parse_args()
+
+    task = args.task.read_text().strip()
+    if not task:
+        fail("the task is empty")
+    out = args.out.expanduser().resolve()
+    if out.exists():
+        fail(f"{out} exists already")
+    if not shutil.which("codex"):
+        fail("codex is not installed, or not on PATH")
+    # For a stop of this script to stop Codex too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    credentials = get_credentials(
+        args.server.rstrip("/"), args.code, args.credentials
+    )
+    work = out / "work"
+    out.mkdir(mode=0o700, parents=True)
+    work.mkdir()
+
+    now = time.strftime("%A %Y-%m-%d %H:%M %Z")
+    prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
+    started = time.monotonic()
+    result = {"files": []}
+    try:
+        result |= run_codex(credentials, prompt, out, work, args.timeout)
+        result["usage"] = token_usage(out / "events.jsonl")
+        if result["status"] != "failed":
+            result["files"] = check_output(work)
+    except RuntimeError as err:
+        result |= {"status": "failed", "reason": str(err)}
+    result["seconds"] = round(time.monotonic() - started)
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))
+    sys.exit(result["status"] == "failed")
+
+
+if __name__ == "__main__":
+    main()
