@@ -2,15 +2,18 @@
 """Runs a task the user has commissioned, such as an analysis of their Time
 Atlas data, with Codex as the agent, unattended:
 
-    python3 run_task.py --task task.md --out ~/task-runs/first --code CODE
+    python3 run_task.py --task-name "My month" --out ~/task-runs/first \\
+        --code CODE
 
-The code, from Make Pat an Agent in the Time Atlas app, is traded with Time
-Atlas for a token for the MCP server, which the agent reads the user's data
-with, and one for the AI provider, OpenAI through Time Atlas. This
-disconnects the agent the user has, if any, and a sandbox launched for it is
-deleted. With
---credentials, the tokens are kept in that file, for later runs to need no
-code: only for development, as the commands the agent runs can read files.
+The task is one saved in the Time Atlas app, by its name, or with --task a
+file with its prompt.
+
+The code, from Make task runner code in the app's settings for employees, is
+traded with Time Atlas for a token for the MCP server, which the agent reads
+the user's data with, and one for the AI provider, OpenAI through Time Atlas.
+With --credentials, the tokens are kept in that file, for later runs to need
+no code while they work: only for development, as the commands the agent runs
+can read files.
 
 The output directory gets the agent's files in work/, a trace of what it did
 in events.jsonl, and how it went in result.json. The trace has the user's
@@ -18,6 +21,7 @@ data in it.
 """
 
 import argparse
+import http.client
 import json
 import os
 import shutil
@@ -26,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
@@ -37,7 +43,7 @@ DEFAULT_TIMEOUT = 15 * 60
 # How long Codex may take to stop when interrupted.
 STOP_TIMEOUT = 10
 # As long as Time Atlas waits for the app to answer a call, and then some.
-TOOL_TIMEOUT = 330
+TOOL_TIMEOUT = 345
 MCP_TOKEN_ENV = "TIME_ATLAS_MCP_TOKEN"
 LLM_TOKEN_ENV = "TIME_ATLAS_LLM_TOKEN"
 # Tools that only read. Left out is ask_about_user, which can store what it
@@ -85,6 +91,56 @@ def get_credentials(server, code, path):
     if not path or not path.exists():
         fail("give a code with --code, or --credentials kept from before")
     return json.loads(path.read_text())
+
+
+def call_tool(credentials, name, arguments):
+    """The text a tool of the MCP server answers with. Raises RuntimeError
+    if the call fails."""
+    request = urllib.request.Request(
+        credentials["mcp"]["url"],
+        data=json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }).encode(),
+        headers={
+            "Authorization": f"Bearer {credentials['mcp']['token']}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TOOL_TIMEOUT) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            raise RuntimeError(
+                "access may have expired or been revoked, make a new code"
+            ) from err
+        raise RuntimeError(f"Time Atlas answered {err}") from err
+    except ValueError as err:
+        raise RuntimeError(f"Time Atlas's answer is not JSON: {err}") from err
+    except (OSError, http.client.HTTPException) as err:
+        raise RuntimeError(f"could not reach Time Atlas: {err!r}") from err
+    if "error" in answer:
+        raise RuntimeError(answer["error"]["message"])
+    return answer["result"]["content"][0]["text"]
+
+
+def fetch_task(credentials, name):
+    """The prompt of the task the user has saved in the app by the name.
+    Raises RuntimeError if there is none."""
+    text = call_tool(credentials, "get_ai_task", {"name": name})
+    try:
+        task = json.loads(text)
+    except ValueError:
+        # What went wrong before the tool got to answer, in words.
+        raise RuntimeError(f"could not get the task: {text}") from None
+    if "error" in task:
+        names = ", ".join(task.get("names", [])) or "none"
+        raise RuntimeError(f"{task['error']}. Saved tasks: {names}")
+    return task["prompt"]
 
 
 def codex_command(credentials, work, schema, reply):
@@ -217,15 +273,19 @@ def main():
     parser = argparse.ArgumentParser(
         description="Run a task on the user's Time Atlas data."
     )
-    parser.add_argument(
-        "--task", type=Path, required=True, help="file with the task's prompt"
+    task_source = parser.add_mutually_exclusive_group(required=True)
+    task_source.add_argument(
+        "--task-name", help="name of a task saved in the Time Atlas app"
+    )
+    task_source.add_argument(
+        "--task", type=Path, help="file with the task's prompt"
     )
     parser.add_argument(
         "--out", type=Path, required=True, help="new directory for the output"
     )
     parser.add_argument(
-        "--code", help="the code from Make Pat an Agent in the Time Atlas app; "
-        "disconnects the agent there is",
+        "--code",
+        help="the code from Make task runner code in the Time Atlas app",
     )
     parser.add_argument(
         "--credentials",
@@ -243,9 +303,11 @@ def main():
     )
     args = parser.parse_args()
 
-    task = args.task.read_text().strip()
-    if not task:
-        fail("the task is empty")
+    task = None
+    if args.task:
+        task = args.task.read_text().strip()
+        if not task:
+            fail("the task is empty")
     out = args.out.expanduser().resolve()
     if out.exists():
         fail(f"{out} exists already")
@@ -260,11 +322,13 @@ def main():
     out.mkdir(mode=0o700, parents=True)
     work.mkdir()
 
-    now = time.strftime("%A %Y-%m-%d %H:%M %Z")
-    prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
     started = time.monotonic()
     result = {"files": []}
     try:
+        if task is None:
+            task = fetch_task(credentials, args.task_name)
+        now = time.strftime("%A %Y-%m-%d %H:%M %Z")
+        prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
         result |= run_codex(credentials, prompt, out, work, args.timeout)
         result["usage"] = token_usage(out / "events.jsonl")
         if result["status"] != "failed":
