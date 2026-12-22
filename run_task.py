@@ -6,7 +6,8 @@ Atlas data, with Codex as the agent, unattended:
         --code CODE
 
 The task is one saved in the Time Atlas app, by its name, or with --task a
-file with its prompt.
+file with its prompt. The result of a saved task is sent to the user's chat in
+the app, as text: a report.pdf stays in the output directory.
 
 The code, from Make task runner code in the app's settings for employees, is
 traded with Time Atlas for a token for the MCP server, which the agent reads
@@ -44,6 +45,8 @@ DEFAULT_TIMEOUT = 15 * 60
 STOP_TIMEOUT = 10
 # As long as Time Atlas waits for the app to answer a call, and then some.
 TOOL_TIMEOUT = 345
+# Seconds before each new try to reach the app.
+WAKE_WAITS = [10, 30, 60]
 MCP_TOKEN_ENV = "TIME_ATLAS_MCP_TOKEN"
 LLM_TOKEN_ENV = "TIME_ATLAS_LLM_TOKEN"
 # Tools that only read. Left out is ask_about_user, which can store what it
@@ -63,6 +66,8 @@ TOOLS = [
     "structured_data_question",
     "timeline_question",
 ]
+# Told to the user of a run that failed. Why is in result.json.
+FAILED_TEXT = "This task could not be completed this time."
 STATUSES = ["succeeded", "partial", "failed"]
 REPLY_SCHEMA = {
     "type": "object",
@@ -73,6 +78,10 @@ REPLY_SCHEMA = {
     "required": ["status", "reason"],
     "additionalProperties": False,
 }
+
+
+class AppUnreachableError(RuntimeError):
+    """The app is not connected, and did not wake up."""
 
 
 def get_credentials(server, code, path):
@@ -95,7 +104,17 @@ def get_credentials(server, code, path):
 
 def call_tool(credentials, name, arguments):
     """The text a tool of the MCP server answers with. Raises RuntimeError
-    if the call fails."""
+    if the call fails. Tries again while the app does not wake up: then the
+    call has not got to it. Others may have, so they are not repeated."""
+    for wait in WAKE_WAITS:
+        try:
+            return call_tool_once(credentials, name, arguments)
+        except AppUnreachableError:
+            time.sleep(wait)
+    return call_tool_once(credentials, name, arguments)
+
+
+def call_tool_once(credentials, name, arguments):
     request = urllib.request.Request(
         credentials["mcp"]["url"],
         data=json.dumps({
@@ -124,7 +143,11 @@ def call_tool(credentials, name, arguments):
     except (OSError, http.client.HTTPException) as err:
         raise RuntimeError(f"could not reach Time Atlas: {err!r}") from err
     if "error" in answer:
-        raise RuntimeError(answer["error"]["message"])
+        message = answer["error"]["message"]
+        # The proxy's words are all that tells this error from others.
+        if "app could not be reached" in message:
+            raise AppUnreachableError(message)
+        raise RuntimeError(message)
     return answer["result"]["content"][0]["text"]
 
 
@@ -141,6 +164,21 @@ def fetch_task(credentials, name):
         names = ", ".join(task.get("names", [])) or "none"
         raise RuntimeError(f"{task['error']}. Saved tasks: {names}")
     return task["prompt"]
+
+
+def submit_result(credentials, name, text):
+    """Adds the result to the user's chat in the app. Raises RuntimeError if
+    the app did not take it."""
+    answer = call_tool(
+        credentials, "submit_ai_task_result", {"name": name, "text": text}
+    )
+    try:
+        submitted = json.loads(answer)["submitted"]
+    except (ValueError, KeyError, TypeError):
+        submitted = False
+    if submitted is not True:
+        # What went wrong, in words.
+        raise RuntimeError(f"could not submit the result: {answer}")
 
 
 def codex_command(credentials, work, schema, reply):
@@ -261,12 +299,13 @@ def check_output(work):
 
 
 def token_usage(events):
-    """The tokens used by a run that got to its end."""
+    """The tokens used by a run that got to its end, None if Codex did not
+    say."""
     for line in reversed(events.read_text().splitlines()):
         event = json.loads(line)
         if event["type"] == "turn.completed":
             return event["usage"]
-    raise RuntimeError("codex did not say what it used")
+    return None
 
 
 def main():
@@ -335,6 +374,19 @@ def main():
             result["files"] = check_output(work)
     except RuntimeError as err:
         result |= {"status": "failed", "reason": str(err)}
+    # Not of a task that could not be fetched: there is nothing to tell of.
+    if args.task_name and task:
+        text = FAILED_TEXT
+        if result["status"] != "failed":
+            text = (work / "summary.md").read_text(encoding="utf-8")
+        try:
+            submit_result(credentials, args.task_name, text)
+            result["submitted"] = True
+        except RuntimeError as err:
+            # The reason of a failed run is kept, as it came first.
+            if result["status"] != "failed":
+                result |= {"status": "failed", "reason": str(err)}
+            result["submitted"] = False
     result["seconds"] = round(time.monotonic() - started)
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
