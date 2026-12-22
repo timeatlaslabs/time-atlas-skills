@@ -23,6 +23,7 @@ setup_zeroclaw.py         Sets up ZeroClaw with Time Atlas
 resume_zeroclaw.py        Starts ZeroClaw when its boat.dev sandbox resumes
 stop_zeroclaw.py          Stops ZeroClaw cleanly before its sandbox stops
 run_task.py               Runs a task on the user's data with Codex, unattended
+setup_task_computer.sh    Sets up a boat.dev computer for run_task.py
 tasks/                    The instructions run_task.py gives the agent
 ```
 

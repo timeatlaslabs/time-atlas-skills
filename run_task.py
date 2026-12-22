@@ -301,7 +301,9 @@ def check_output(work):
 def token_usage(events):
     """The tokens used by a run that got to its end, None if Codex did not
     say."""
-    for line in reversed(events.read_text().splitlines()):
+    with open(events) as file:
+        lines = file.readlines()
+    for line in reversed(lines):
         event = json.loads(line)
         if event["type"] == "turn.completed":
             return event["usage"]

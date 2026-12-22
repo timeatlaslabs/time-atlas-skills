@@ -20,6 +20,23 @@ asks for more: a very long one is cut. Lead with what they asked for. It
 can have bold, italics, links and plain lists, but headings and tables are not
 rendered. If the task asks for something graphical, also make report.pdf. The
 user gets only summary.md for now, so it must not refer to the PDF.
+
+If you make report.pdf, make it from HTML with CSS, with the weasyprint command:
+
+- Design it for this task: choose the style, layout and kinds of charts that
+  suit what it shows. fc-list tells which fonts there are.
+- Lead with the main finding. Label what is notable in the charts themselves,
+  and leave out charts that show nothing.
+- Draw charts as inline SVG, or with matplotlib. JavaScript does not run.
+- Declare the encoding, with <meta charset="utf-8">.
+- Make it one page, unless the task needs more. Set its size in @page, and
+  adjust the height until it fits the content.
+- Use font-variant-numeric: lining-nums, as some fonts have numbers that read
+  like letters.
+- Before you finish, turn it into an image with pdftoppm, look at it, and fix
+  what does not look good, such as text that is cut off, overlaps or is too
+  small to read, and large empty areas.
+
 Your final reply is the status of the task (succeeded, partial or failed) and
 one line on why.
 
