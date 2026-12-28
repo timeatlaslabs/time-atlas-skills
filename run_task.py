@@ -7,7 +7,8 @@ Atlas data, with Codex as the agent, unattended:
 
 The task is one saved in the Time Atlas app, by its name, or with --task a
 file with its prompt. The result of a saved task is sent to the user's chat in
-the app, as text: a report.pdf stays in the output directory.
+the app, with report.pdf, if the agent made one, as an attachment. The PDF is
+encrypted for that, which needs the Python package cryptography.
 
 The code, from Make task runner code in the app's settings for employees, is
 traded with Time Atlas for a token for the MCP server, which the agent reads
@@ -22,9 +23,12 @@ data in it.
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -34,6 +38,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 
@@ -74,6 +80,15 @@ TOOLS = [
 ]
 # Told to the user of a run that failed. Why is in result.json.
 FAILED_TEXT = "This task could not be completed this time."
+# Told to the user when the PDF could not be sent. Why is in result.json.
+REPORT_LOST_TEXT = "The PDF of the results could not be sent this time."
+REPORT = "report.pdf"
+# The file format the app decrypts: this, the salt, the PBKDF2 iterations, the
+# nonce, and the AES-256-GCM ciphertext.
+ENCRYPTION_MAGIC = b"TAE2"
+ENCRYPTION_ITERATIONS = 600_000
+# Seconds that sending the file may take, and then the answer.
+UPLOAD_TIMEOUT = 120
 STATUSES = ["succeeded", "partial", "failed"]
 REPLY_SCHEMA = {
     "type": "object",
@@ -172,12 +187,66 @@ def fetch_task(credentials, name):
     return task["prompt"]
 
 
-def submit_result(credentials, name, text):
-    """Adds the result to the user's chat in the app. Raises RuntimeError if
-    the app did not take it."""
-    answer = call_tool(
-        credentials, "submit_ai_task_result", {"name": name, "text": text}
+def encrypt(data, password):
+    """The data in the encrypted format of ENCRYPTION_MAGIC. The app needs only
+    the password to decrypt it."""
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt, ENCRYPTION_ITERATIONS, 32
     )
+    return (
+        ENCRYPTION_MAGIC
+        + salt
+        + ENCRYPTION_ITERATIONS.to_bytes(4, "big")
+        + nonce
+        + AESGCM(key).encrypt(nonce, data, None)
+    )
+
+
+def upload(credentials, data):
+    """Leaves the encrypted file with Time Atlas for the app to download, and
+    gives its ID. Raises RuntimeError if it was not taken."""
+    request = urllib.request.Request(
+        credentials["channel"]["proxyUrl"].rstrip("/")
+        + "/agent/submit_task_result",
+        data=data,
+        headers={
+            "Authorization": f"Bearer {credentials['channel']['token']}",
+            "Content-Type": "application/octet-stream",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=UPLOAD_TIMEOUT) as response:
+            return json.load(response)["id"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError) as err:
+        raise RuntimeError(f"could not upload the PDF: {err!r}") from err
+
+
+def attach_report(credentials, report, task_name):
+    """Uploads the PDF, encrypted with a new key. Gives the attachment that
+    submit_ai_task_result takes. Raises RuntimeError if it cannot."""
+    data = report.read_bytes()
+    key = secrets.token_urlsafe(32)
+    # The user sees this name, and saves the file with it. The app takes no
+    # path, no control characters and at most 255 bytes.
+    name = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", " ", task_name)[:60].strip()
+    return {
+        "id": upload(credentials, encrypt(data, key)),
+        "filename": f"{name}.pdf",
+        "size": len(data),
+        "encryption_key": key,
+    }
+
+
+def submit_result(credentials, name, text, attachment):
+    """Adds the result to the user's chat in the app, with the attachment if
+    there is one. Raises RuntimeError if the app did not take it."""
+    arguments = {"name": name, "text": text}
+    if attachment:
+        arguments["attachment"] = attachment
+    answer = call_tool(credentials, "submit_ai_task_result", arguments)
     try:
         submitted = json.loads(answer)["submitted"]
     except (ValueError, KeyError, TypeError):
@@ -285,7 +354,7 @@ def check_output(work):
     """Gives the files to send to the user. Raises RuntimeError for ones
     that cannot be sent."""
     summary = work / "summary.md"
-    report = work / "report.pdf"
+    report = work / REPORT
     for file in (summary, report):
         # It could lead to any file of the machine.
         if file.is_symlink():
@@ -297,7 +366,7 @@ def check_output(work):
         if report.exists():
             data = report.read_bytes()
             if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
-                raise RuntimeError("report.pdf is not a whole PDF")
+                raise RuntimeError(f"{REPORT} is not a whole PDF")
             files.append(report.name)
     except (OSError, UnicodeDecodeError) as err:
         raise RuntimeError(f"cannot read the output: {err}") from err
@@ -385,10 +454,23 @@ def main():
     # Not of a task that could not be fetched: there is nothing to tell of.
     if args.task_name and task:
         text = FAILED_TEXT
+        attachment = None
         if result["status"] != "failed":
             text = (work / "summary.md").read_text(encoding="utf-8")
+            if REPORT in result["files"]:
+                try:
+                    attachment = attach_report(
+                        credentials, work / REPORT, args.task_name
+                    )
+                except RuntimeError as err:
+                    # The user still gets the summary.
+                    text = f"{REPORT_LOST_TEXT}\n\n{text}"
+                    result |= {
+                        "status": "partial",
+                        "reason": f"{err}. The agent said: {result['reason']}",
+                    }
         try:
-            submit_result(credentials, args.task_name, text)
+            submit_result(credentials, args.task_name, text, attachment)
             result["submitted"] = True
         except RuntimeError as err:
             # The reason of a failed run is kept, as it came first.

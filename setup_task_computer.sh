@@ -15,6 +15,9 @@ sudo install -m 0644 \
     /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 
+# For run_task.py to encrypt the report it sends to the user.
+sudo apt-get install -y python3-cryptography
+
 # For analyses and reports, as the agent cannot download anything: data, charts,
 # PDF to image, what WeasyPrint needs, and fonts, with ones for names in any
 # language.
