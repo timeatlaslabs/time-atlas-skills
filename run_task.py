@@ -40,6 +40,12 @@ from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 MODEL = "gpt-6.2-sol"
 PROVIDER = "timeatlas"
 INSTRUCTIONS = Path(__file__).resolve().parent / "tasks" / "instructions.md"
+# Appended to the prompt of a task saved in the app.
+PDF_REQUEST = (
+    "Create a PDF of the results, unless the prompt specifically asks for "
+    "something different. When creating PDF, include only very short summary "
+    "in the summary.md."
+)
 DEFAULT_TIMEOUT = 15 * 60
 # How long Codex may take to stop when interrupted.
 STOP_TIMEOUT = 10
@@ -367,7 +373,7 @@ def main():
     result = {"files": []}
     try:
         if task is None:
-            task = fetch_task(credentials, args.task_name)
+            task = f"{fetch_task(credentials, args.task_name)}\n\n{PDF_REQUEST}"
         now = time.strftime("%A %Y-%m-%d %H:%M %Z")
         prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
         result |= run_codex(credentials, prompt, out, work, args.timeout)
