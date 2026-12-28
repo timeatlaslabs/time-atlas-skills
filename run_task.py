@@ -83,10 +83,11 @@ FAILED_TEXT = "This task could not be completed this time."
 # Told to the user when the PDF could not be sent. Why is in result.json.
 REPORT_LOST_TEXT = "The PDF of the results could not be sent this time."
 REPORT = "report.pdf"
-# Of the encryption, which is that of Time Atlas's encrypted iCloud files.
+# The file format the app decrypts: this, the salt, the PBKDF2 iterations, the
+# nonce, and the AES-256-GCM ciphertext.
 ENCRYPTION_MAGIC = b"TAE2"
 ENCRYPTION_ITERATIONS = 600_000
-# Seconds without progress before an upload is given up.
+# Seconds that sending the file may take, and then the answer.
 UPLOAD_TIMEOUT = 120
 STATUSES = ["succeeded", "partial", "failed"]
 REPLY_SCHEMA = {
@@ -187,7 +188,8 @@ def fetch_task(credentials, name):
 
 
 def encrypt(data, password):
-    """The data encrypted as the app decrypts it, with the password alone."""
+    """The data in the encrypted format of ENCRYPTION_MAGIC. The app needs only
+    the password to decrypt it."""
     salt = os.urandom(16)
     nonce = os.urandom(12)
     key = hashlib.pbkdf2_hmac(
@@ -218,11 +220,6 @@ def upload(credentials, data):
     try:
         with urllib.request.urlopen(request, timeout=UPLOAD_TIMEOUT) as response:
             return json.load(response)["id"]
-    except urllib.error.HTTPError as err:
-        answer = err.read().decode(errors="replace")
-        raise RuntimeError(
-            f"could not upload the PDF: {err}: {answer}"
-        ) from err
     except (OSError, http.client.HTTPException, ValueError, KeyError) as err:
         raise RuntimeError(f"could not upload the PDF: {err!r}") from err
 
@@ -232,9 +229,9 @@ def attach_report(credentials, report, task_name):
     submit_ai_task_result takes. Raises RuntimeError if it cannot."""
     data = report.read_bytes()
     key = secrets.token_urlsafe(32)
-    # Named after the task, as the user may save it. The app takes no path, no
-    # control characters and at most 255 bytes.
-    name = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", " ", task_name).strip()[:60]
+    # The user sees this name, and saves the file with it. The app takes no
+    # path, no control characters and at most 255 bytes.
+    name = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", " ", task_name)[:60].strip()
     return {
         "id": upload(credentials, encrypt(data, key)),
         "filename": f"{name}.pdf",
@@ -468,7 +465,10 @@ def main():
                 except RuntimeError as err:
                     # The user still gets the summary.
                     text = f"{REPORT_LOST_TEXT}\n\n{text}"
-                    result |= {"status": "partial", "reason": str(err)}
+                    result |= {
+                        "status": "partial",
+                        "reason": f"{err}. The agent said: {result['reason']}",
+                    }
         try:
             submit_result(credentials, args.task_name, text, attachment)
             result["submitted"] = True
