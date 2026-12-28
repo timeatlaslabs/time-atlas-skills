@@ -19,7 +19,8 @@ in the language of the task. Keep it well under 5000 characters unless the task
 asks for more: a very long one is cut. Lead with what they asked for. It
 can have bold, italics, links and plain lists, but headings and tables are not
 rendered. If the task asks for something graphical, also make report.pdf. The
-user gets only summary.md for now, so it must not refer to the PDF.
+user gets it as a file attached to the message, under a name of its own: call
+it the attached PDF.
 
 If you make report.pdf, make it from HTML with CSS, with the weasyprint command:
 
