@@ -17,6 +17,13 @@ With --credentials, the tokens are kept in that file, for later runs to need
 no code while they work: only for development, as the commands the agent runs
 can read files.
 
+The agent can search the web with Exa if the machine's Codex has it, as the MCP
+server exa in ~/.codex/config.toml, with the API key in its http_headers:
+
+    [mcp_servers.exa]
+    url = "https://mcp.exa.ai/mcp"
+    http_headers = { "x-api-key" = "KEY" }
+
 The output directory gets the agent's files in work/, a trace of what it did
 in events.jsonl, and how it went in result.json. The trace has the user's
 data in it.
@@ -35,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -61,6 +69,11 @@ TOOL_TIMEOUT = 345
 WAKE_WAITS = [10, 30, 60]
 MCP_TOKEN_ENV = "TIME_ATLAS_MCP_TOKEN"
 LLM_TOKEN_ENV = "TIME_ATLAS_LLM_TOKEN"
+EXA_URL = "https://mcp.exa.ai/mcp"
+EXA_KEY_HEADER = "x-api-key"
+EXA_KEY_ENV = "EXA_API_KEY"
+# Left out are Exa's own agents, which cost more.
+EXA_TOOLS = ["web_search_exa", "web_fetch_exa"]
 # Tools that only read. Left out is ask_about_user, which can store what it
 # is told in Pat's memory, and the user's home and current location, which few
 # tasks need.
@@ -256,12 +269,28 @@ def submit_result(credentials, name, text, attachment):
         raise RuntimeError(f"could not submit the result: {answer}")
 
 
-def codex_command(credentials, work, schema, reply):
+def get_exa_key():
+    """The Exa API key in the Codex config of the machine's user, None if
+    there is none."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        config = tomllib.loads((home / "config.toml").read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as err:
+        fail(f"cannot read the Codex config: {err}")
+    exa = config.get("mcp_servers", {}).get("exa", {})
+    if not exa.get("enabled", True):
+        return None
+    return exa.get("http_headers", {}).get(EXA_KEY_HEADER)
+
+
+def codex_command(credentials, work, schema, reply, exa_key):
     config = {
         "approval_policy": "never",
         "model_reasoning_effort": "medium",
         # Codex searches the web at the provider's /v1/alpha/search, which
-        # Time Atlas does not have.
+        # Time Atlas does not have. Exa is used instead, if there is a key.
         "web_search": "disabled",
         "sandbox_workspace_write.network_access": False,
         # The commands the agent runs get no tokens.
@@ -279,6 +308,13 @@ def codex_command(credentials, work, schema, reply):
         f"mcp_servers.{SERVER_NAME}.tool_timeout_sec": TOOL_TIMEOUT,
         f"mcp_servers.{SERVER_NAME}.enabled_tools": TOOLS,
     }
+    if exa_key:
+        # Not required: most tasks can do without the web if Exa is down.
+        config |= {
+            "mcp_servers.exa.url": EXA_URL,
+            f"mcp_servers.exa.env_http_headers.{EXA_KEY_HEADER}": EXA_KEY_ENV,
+            "mcp_servers.exa.enabled_tools": EXA_TOOLS,
+        }
     command = [
         "codex", "exec", "--json", "--ephemeral", "--strict-config",
         "--skip-git-repo-check", "--no-subagents", "--model", MODEL,
@@ -302,7 +338,7 @@ def stop_codex(process):
         process.wait()
 
 
-def run_codex(credentials, prompt, out, work, timeout):
+def run_codex(credentials, prompt, out, work, timeout, exa_key):
     """Runs the agent. Gives its reply, or raises RuntimeError with why
     there is none."""
     # A home of its own, for no sign-in, settings, skills or shell profile of
@@ -318,12 +354,14 @@ def run_codex(credentials, prompt, out, work, timeout):
             MCP_TOKEN_ENV: credentials["mcp"]["token"],
             LLM_TOKEN_ENV: credentials["channel"]["token"],
         }
+        if exa_key:
+            env[EXA_KEY_ENV] = exa_key
         with (
             open(out / "events.jsonl", "w") as events,
             open(out / "codex.log", "w") as log,
         ):
             process = subprocess.Popen(
-                codex_command(credentials, work, schema, reply),
+                codex_command(credentials, work, schema, reply, exa_key),
                 stdin=subprocess.PIPE,
                 stdout=events,
                 stderr=log,
@@ -429,6 +467,7 @@ def main():
         fail(f"{out} exists already")
     if not shutil.which("codex"):
         fail("codex is not installed, or not on PATH")
+    exa_key = get_exa_key()
     # For a stop of this script to stop Codex too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     credentials = get_credentials(
@@ -445,7 +484,9 @@ def main():
             task = f"{fetch_task(credentials, args.task_name)}\n\n{PDF_REQUEST}"
         now = time.strftime("%A %Y-%m-%d %H:%M %Z")
         prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
-        result |= run_codex(credentials, prompt, out, work, args.timeout)
+        result |= run_codex(
+            credentials, prompt, out, work, args.timeout, exa_key
+        )
         result["usage"] = token_usage(out / "events.jsonl")
         if result["status"] != "failed":
             result["files"] = check_output(work)
