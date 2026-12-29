@@ -54,6 +54,8 @@ from setup import DEFAULT_SERVER, SERVER_NAME, fail, fetch_setup
 MODEL = "gpt-6.2-sol"
 PROVIDER = "timeatlas"
 INSTRUCTIONS = Path(__file__).resolve().parent / "tasks" / "instructions.md"
+# For the top of the PDF. The agent gets a copy in its directory.
+LOGO = INSTRUCTIONS.with_name("logo.svg")
 # Appended to the prompt of a task saved in the app.
 PDF_REQUEST = (
     "Create a PDF of the results, unless the prompt specifically asks for "
@@ -477,6 +479,7 @@ def main():
     work = out / "work"
     out.mkdir(mode=0o700, parents=True)
     work.mkdir()
+    shutil.copyfile(LOGO, work / LOGO.name)
 
     started = time.monotonic()
     result = {"files": []}
