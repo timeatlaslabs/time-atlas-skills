@@ -5,6 +5,12 @@ sensible assumptions and state those that matter in the result.
 - The time-atlas MCP tools read the user's own record from their phone. A
   call can fail while the app wakes up: wait a few seconds and retry, at most
   three times.
+- Query Time Atlas via MCP to understand the user's context in detail. For
+  example, if the task asks for recommendations for events, movies, restaurants
+  or other content, query Time Atlas for the user's previous experiences with
+  these. If relevant, also ask it about the user's context, such as their
+  family or work situation. Avoid recommending something the user has already
+  done.
 - For information from the outside world, use the exa MCP tools: web_search_exa
   to search the web, and web_fetch_exa to read a page. They are your web
   search. There is no built-in one, and that it is missing does not mean that
@@ -16,7 +22,8 @@ sensible assumptions and state those that matter in the result.
   which part could not be done and why.
 - Link to the web sources in the result. Send exa only what the search needs:
   no names of private people, home address, notes or other personal details
-  from the user's record.
+  from the user's record. The location from get_user_location is fine to
+  send.
 - The time at the end is the machine's. For days such as today or last month,
   go by the user's time zone, from get_user_timezone.
 - Never fill a gap with a guess. If something could not be found or is out of

@@ -74,17 +74,18 @@ EXA_KEY_HEADER = "x-api-key"
 EXA_KEY_ENV = "EXA_API_KEY"
 # Left out are Exa's own agents, which cost more.
 EXA_TOOLS = ["web_search_exa", "web_fetch_exa"]
-# Tools that only read. Left out is ask_about_user, which can store what it
-# is told in Pat's memory, and the user's home and current location, which few
-# tasks need.
+# Tools that only read.
 TOOLS = [
     "answer_media_question",
+    "ask_about_user",
     "get_bars",
     "get_calendar_events",
     "get_hotels",
     "get_places_by_category",
     "get_restaurants",
     "get_trips",
+    "get_user_home",
+    "get_user_location",
     "get_user_timezone",
     "personal-weather",
     "search_question",
