@@ -56,6 +56,9 @@ PROVIDER = "timeatlas"
 INSTRUCTIONS = Path(__file__).resolve().parent / "tasks" / "instructions.md"
 # For the top of the PDF. The agent gets a copy in its directory.
 LOGO = INSTRUCTIONS.with_name("logo.svg")
+# Definitions of health metrics and the like, for the agent not to search the web
+# for them. It gets a copy, and tasks/instructions.md tells it to read it.
+BACKGROUND = INSTRUCTIONS.with_name("AGENT.md")
 # Appended to the prompt of a task saved in the app.
 PDF_REQUEST = (
     "Create a PDF of the results, unless the prompt specifically asks for "
@@ -479,7 +482,8 @@ def main():
     work = out / "work"
     out.mkdir(mode=0o700, parents=True)
     work.mkdir()
-    shutil.copyfile(LOGO, work / LOGO.name)
+    for file in (LOGO, BACKGROUND):
+        shutil.copyfile(file, work / file.name)
 
     started = time.monotonic()
     result = {"files": []}
