@@ -215,7 +215,10 @@ def notes_section(notes):
     """The part of the prompt with the notes, empty if there are none."""
     if not notes:
         return ""
-    lines = "\n".join(f"- {note['date']}: {note['text']}" for note in notes)
+    # Each on one line, for a note not to look like a part of the prompt.
+    lines = "\n".join(
+        f"- {note['date']}: {' '.join(note['text'].split())}" for note in notes
+    )
     return f"\n\n# Your notes from earlier runs\n\n{lines}"
 
 
@@ -533,7 +536,7 @@ def main():
         text = FAILED_TEXT
         attachment = None
         if result["status"] == "failed":
-            # They tell of a result that the user does not get.
+            # The notes tell of a result that the user does not get.
             notes = []
         else:
             text = (work / "summary.md").read_text(encoding="utf-8")
@@ -543,7 +546,9 @@ def main():
                         credentials, work / REPORT, args.task_name
                     )
                 except RuntimeError as err:
-                    # The user still gets the summary.
+                    # The user still gets the summary, but not all that the
+                    # notes tell of.
+                    notes = []
                     text = f"{REPORT_LOST_TEXT}\n\n{text}"
                     result |= {
                         "status": "partial",
