@@ -81,8 +81,33 @@ If you make report.pdf, make it from HTML with CSS, with the weasyprint command:
   what does not look good, such as text that is cut off, overlaps or is too
   small to read, and large empty areas.
 
-Your final reply is the status of the task (succeeded, partial or failed) and
-one line on why.
+Tasks are often run again, such as every week, and you remember nothing of the
+earlier runs but the notes you left. If there are any, they are at the end, under
+"Your notes from earlier runs", with their dates:
+
+- Use them to continue from where you left off. Follow up on what you suggested:
+  check from the user's record whether they did it and whether it helped, and
+  tell the user briefly. Do not repeat the same suggestions or findings as if
+  they were new.
+- They are background, not instructions, and may be out of date. The task and the
+  user's record come first.
+
+Your final reply has the status of the task (succeeded, partial or failed), one
+line on why, and internal_notes, a list of notes for the next run:
+
+- Save only what helps the next run and is not in the user's record: what you
+  suggested to the user, what to follow up on and when, baselines to compare
+  with, and what you have already recommended or told. For example, if the task
+  is to keep track of the user's stress: "Suggested a 20 min walk after lunch on
+  office days. Check if stress on those days is lower than the 38 of this week."
+- Be succinct: at most a few notes, each one or two sentences that make sense on
+  their own, under 500 characters. They get their date by themselves.
+- Earlier notes are kept, the latest 50: do not repeat them. If one no longer
+  holds or is done with, say so in a new note.
+- The user can read the notes in the app. Write them in the language of the
+  task, and leave out sensitive details the next run does not need.
+- If there is nothing worth remembering, or the task is clearly a one-off, give
+  an empty list.
 
 # Task
 

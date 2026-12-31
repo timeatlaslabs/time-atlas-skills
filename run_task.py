@@ -8,7 +8,9 @@ Atlas data, with Codex as the agent, unattended:
 The task is one saved in the Time Atlas app, by its name, or with --task a
 file with its prompt. The result of a saved task is sent to the user's chat in
 the app, with report.pdf, if the agent made one, as an attachment. The PDF is
-encrypted for that, which needs the Python package cryptography.
+encrypted for that, which needs the Python package cryptography. The agent's
+notes for the next runs of a saved task are kept with the task in the app, and
+given to it in those runs.
 
 The code, from Make task runner code in the app's settings for employees, is
 traded with Time Atlas for a token for the MCP server, which the agent reads
@@ -114,8 +116,9 @@ REPLY_SCHEMA = {
     "properties": {
         "status": {"type": "string", "enum": STATUSES},
         "reason": {"type": "string"},
+        "internal_notes": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["status", "reason"],
+    "required": ["status", "reason", "internal_notes"],
     "additionalProperties": False,
 }
 
@@ -192,8 +195,9 @@ def call_tool_once(credentials, name, arguments):
 
 
 def fetch_task(credentials, name):
-    """The prompt of the task the user has saved in the app by the name.
-    Raises RuntimeError if there is none."""
+    """The prompt of the task the user has saved in the app by the name, and
+    the agent's notes from its earlier runs. Raises RuntimeError if there is no
+    such task."""
     text = call_tool(credentials, "get_ai_task", {"name": name})
     try:
         task = json.loads(text)
@@ -203,7 +207,19 @@ def fetch_task(credentials, name):
     if "error" in task:
         names = ", ".join(task.get("names", [])) or "none"
         raise RuntimeError(f"{task['error']}. Saved tasks: {names}")
-    return task["prompt"]
+    # Left out if there are none, and by an app without support for them.
+    return task["prompt"], task.get("internal_notes", [])
+
+
+def notes_section(notes):
+    """The part of the prompt with the notes, empty if there are none."""
+    if not notes:
+        return ""
+    # Each on one line, for a note not to look like a part of the prompt.
+    lines = "\n".join(
+        f"- {note['date']}: {' '.join(note['text'].split())}" for note in notes
+    )
+    return f"\n\n# Your notes from earlier runs\n\n{lines}"
 
 
 def encrypt(data, password):
@@ -259,20 +275,26 @@ def attach_report(credentials, report, task_name):
     }
 
 
-def submit_result(credentials, name, text, attachment):
+def submit_result(credentials, name, text, attachment, notes):
     """Adds the result to the user's chat in the app, with the attachment if
-    there is one. Raises RuntimeError if the app did not take it."""
+    there is one, and the notes to the task. Gives why the notes were not
+    saved, None if they were. Raises RuntimeError if the app did not take the
+    result."""
     arguments = {"name": name, "text": text}
+    if notes:
+        arguments["internal_notes"] = notes
     if attachment:
         arguments["attachment"] = attachment
     answer = call_tool(credentials, "submit_ai_task_result", arguments)
     try:
-        submitted = json.loads(answer)["submitted"]
+        parsed = json.loads(answer)
+        submitted = parsed["submitted"]
     except (ValueError, KeyError, TypeError):
         submitted = False
     if submitted is not True:
         # What went wrong, in words.
         raise RuntimeError(f"could not submit the result: {answer}")
+    return parsed.get("internal_notes_error")
 
 
 def get_exa_key():
@@ -487,14 +509,23 @@ def main():
 
     started = time.monotonic()
     result = {"files": []}
+    notes = []
     try:
         if task is None:
-            task = f"{fetch_task(credentials, args.task_name)}\n\n{PDF_REQUEST}"
+            saved_prompt, earlier_notes = fetch_task(
+                credentials, args.task_name
+            )
+            task = (
+                f"{saved_prompt}\n\n{PDF_REQUEST}"
+                f"{notes_section(earlier_notes)}"
+            )
         now = time.strftime("%A %Y-%m-%d %H:%M %Z")
         prompt = f"{INSTRUCTIONS.read_text()}{task}\n\nNow: {now}\n"
         result |= run_codex(
             credentials, prompt, out, work, args.timeout, exa_key
         )
+        # Not for result.json, which is printed: they are about the user.
+        notes = result.pop("internal_notes")
         result["usage"] = token_usage(out / "events.jsonl")
         if result["status"] != "failed":
             result["files"] = check_output(work)
@@ -504,7 +535,10 @@ def main():
     if args.task_name and task:
         text = FAILED_TEXT
         attachment = None
-        if result["status"] != "failed":
+        if result["status"] == "failed":
+            # The notes tell of a result that the user does not get.
+            notes = []
+        else:
             text = (work / "summary.md").read_text(encoding="utf-8")
             if REPORT in result["files"]:
                 try:
@@ -512,15 +546,21 @@ def main():
                         credentials, work / REPORT, args.task_name
                     )
                 except RuntimeError as err:
-                    # The user still gets the summary.
+                    # The user still gets the summary, but not all that the
+                    # notes tell of.
+                    notes = []
                     text = f"{REPORT_LOST_TEXT}\n\n{text}"
                     result |= {
                         "status": "partial",
                         "reason": f"{err}. The agent said: {result['reason']}",
                     }
         try:
-            submit_result(credentials, args.task_name, text, attachment)
+            notes_error = submit_result(
+                credentials, args.task_name, text, attachment, notes
+            )
             result["submitted"] = True
+            if notes_error:
+                result["internal_notes_error"] = notes_error
         except RuntimeError as err:
             # The reason of a failed run is kept, as it came first.
             if result["status"] != "failed":
